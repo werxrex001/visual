@@ -241,40 +241,58 @@ local FOLDER_NAMES = {
     "blymriSpawnedInToys"
 }
 
-local processedFolders = {}
+local processed = {}
+
+local function paintPart(part)
+    if not part:IsA("BasePart") then return end
+
+    part.Color = BLUE_COLOR
+    part.Material = Enum.Material.SmoothPlastic
+
+    local surface = part:FindFirstChildOfClass("SurfaceAppearance")
+    if surface then
+        surface:Destroy()
+    end
+end
 
 local function paintModel(model)
     if not model then return end
 
-    for _, part in ipairs(model:GetDescendants()) do
-        if part:IsA("BasePart") then
-            part.Color = BLUE_COLOR
+    -- Обрабатываем сам объект
+    paintPart(model)
 
-            local appearance = part:FindFirstChildOfClass("SurfaceAppearance")
-            if appearance then
-                appearance:Destroy()
-            end
+    -- Обрабатываем все детали внутри
+    for _, obj in ipairs(model:GetDescendants()) do
+        paintPart(obj)
+    end
+
+    print("[FTAP] Паллетка окрашена:", model:GetFullName())
+end
+
+local function findPallets(folder)
+    for _, obj in ipairs(folder:GetDescendants()) do
+        if obj.Name == PALLET_NAME then
+            paintModel(obj)
         end
+    end
+
+    if folder.Name == PALLET_NAME then
+        paintModel(folder)
     end
 end
 
 local function setupFolder(folder)
-    if processedFolders[folder] then return end
-    processedFolders[folder] = true
+    if processed[folder] then return end
+    processed[folder] = true
 
-    print("[FTAP] Найдена папка: " .. folder:GetFullName())
+    print("[FTAP] Папка найдена:", folder:GetFullName())
 
-    for _, child in ipairs(folder:GetChildren()) do
-        if child.Name == PALLET_NAME then
-            paintModel(child)
-        end
-    end
+    findPallets(folder)
 
-    local connection = folder.ChildAdded:Connect(function(child)
-        if child.Name == PALLET_NAME then
+    local connection = folder.DescendantAdded:Connect(function(obj)
+        if obj.Name == PALLET_NAME then
             task.wait(0.1)
-            paintModel(child)
-            print("[FTAP] Паллетка обработана")
+            paintModel(obj)
         end
     end)
 
@@ -282,24 +300,21 @@ local function setupFolder(folder)
 end
 
 local function checkFolder(obj)
-    for _, folderName in ipairs(FOLDER_NAMES) do
-        if obj.Name == folderName then
+    for _, name in ipairs(FOLDER_NAMES) do
+        if obj.Name == name then
             setupFolder(obj)
         end
     end
 end
 
--- Уже существующие папки
+-- Поиск существующих папок
 for _, obj in ipairs(workspace:GetDescendants()) do
     checkFolder(obj)
 end
 
--- Новые папки
-local folderConnection = workspace.DescendantAdded:Connect(function(obj)
-    checkFolder(obj)
-end)
-
-table.insert(getgenv().FTAP_MasterPack, folderConnection)
+-- Отслеживание новых папок
+local connection = workspace.DescendantAdded:Connect(checkFolder)
+table.insert(getgenv().FTAP_MasterPack, connection)
 
 local LIGHTNING_TEXTURE = "rbxassetid://446111271"
 local LIGHTNING_COLOR = ColorSequence.new({
