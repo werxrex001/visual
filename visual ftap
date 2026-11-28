@@ -1,13 +1,13 @@
--- FTAP VISUAL - OPTIMIZED EDITION
--- Локальные визуальные изменения. Не меняет серверные данные.
--- Beam сохранён: синяя текстура и анимация.
+-- FTAP VISUAL - LOW LOAD EDITION
+-- Локальные визуальные изменения.
+-- Beam и его текстура сохранены.
 -- FOV, локальная окраска паллеток, визуальная очистка карты.
--- Повторный запуск корректно отключает прошлую версию.
+-- Сканирование выполняется постепенно, без полного GetDescendants().
+-- Повторный запуск отключает прошлую версию.
 
 local ENV = (getgenv and getgenv()) or _G
-local SCRIPT_KEY = "FTAP_Visual_Optimized"
+local SCRIPT_KEY = "FTAP_Visual_LowLoad"
 
--- Отключаем предыдущую версию
 if ENV[SCRIPT_KEY] and type(ENV[SCRIPT_KEY].Unload) == "function" then
     pcall(ENV[SCRIPT_KEY].Unload)
 end
@@ -19,10 +19,10 @@ local VirtualUser = game:GetService("VirtualUser")
 local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
 
 local CONFIG = {
     FOV = 120,
+
     PalletName = "PalletLightBrown",
     PalletColor = Color3.fromRGB(0, 114, 255),
 
@@ -34,14 +34,20 @@ local CONFIG = {
     HideBlueMapParts = true,
     HideWaterNamedParts = true,
     RemoveOldPancakeParts = true,
-    CreatePancakeGrid = false, -- выключено: лишние большие Parts не создаются
 
     AntiIdle = true,
+
+    -- Сколько объектов обрабатывать за один кадр сканирования.
+    ScanBatch = 180,
+    -- Сколько новых объектов обрабатывать за один проход очереди.
+    EventBatch = 100,
 }
 
 local Connections = {}
-local TrackedInstances = setmetatable({}, { __mode = "k" })
 local Destroyed = false
+local Originals = setmetatable({}, { __mode = "k" })
+local BeamsStyled = setmetatable({}, { __mode = "k" })
+
 local NotificationGui
 local NotificationLabel
 local NotificationToken = 0
@@ -51,18 +57,41 @@ local function track(connection)
     return connection
 end
 
+local function rememberAndSet(instance, property, value)
+    if not instance then return end
+
+    local properties = Originals[instance]
+    if not properties then
+        properties = {}
+        Originals[instance] = properties
+    end
+
+    if properties[property] == nil then
+        local ok, oldValue = pcall(function()
+            return instance[property]
+        end)
+        if ok then
+            properties[property] = oldValue
+        end
+    end
+
+    pcall(function()
+        instance[property] = value
+    end)
+end
+
 local function notify(message)
     if Destroyed then return end
 
     if not NotificationGui or not NotificationGui.Parent then
-        local parent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if not parent then return end
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if not playerGui then return end
 
         NotificationGui = Instance.new("ScreenGui")
-        NotificationGui.Name = "FTAP_Visual_Notification"
+        NotificationGui.Name = "FTAP_Visual_LowLoad_Notification"
         NotificationGui.ResetOnSpawn = false
         NotificationGui.IgnoreGuiInset = true
-        NotificationGui.Parent = parent
+        NotificationGui.Parent = playerGui
 
         local frame = Instance.new("Frame")
         frame.Name = "Container"
@@ -92,7 +121,6 @@ local function notify(message)
         NotificationLabel.TextSize = 14
         NotificationLabel.TextColor3 = Color3.new(1, 1, 1)
         NotificationLabel.TextXAlignment = Enum.TextXAlignment.Left
-        NotificationLabel.Text = ""
         NotificationLabel.Parent = frame
     end
 
@@ -109,11 +137,12 @@ local function notify(message)
         if Destroyed or token ~= NotificationToken then return end
         if not frame or not frame.Parent then return end
 
-        local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-        TweenService:Create(frame, tweenInfo, { BackgroundTransparency = 1 }):Play()
-        TweenService:Create(NotificationLabel, tweenInfo, { TextTransparency = 1 }):Play()
+        local info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        TweenService:Create(frame, info, { BackgroundTransparency = 1 }):Play()
+        TweenService:Create(NotificationLabel, info, { TextTransparency = 1 }):Play()
+
         task.delay(0.25, function()
-            if token == NotificationToken and frame.Parent then
+            if not Destroyed and token == NotificationToken and frame.Parent then
                 frame.Visible = false
             end
         end)
@@ -122,9 +151,11 @@ end
 
 -- FOV
 local function applyFOV()
-    Camera = workspace.CurrentCamera
-    if Camera then
-        Camera.FieldOfView = CONFIG.FOV
+    local camera = workspace.CurrentCamera
+    if camera then
+        pcall(function()
+            camera.FieldOfView = CONFIG.FOV
+        end)
     end
 end
 
@@ -143,25 +174,8 @@ if CONFIG.AntiIdle then
     end))
 end
 
--- Локальная окраска паллеток. Текстуры и SurfaceAppearance не удаляются.
-local function paintPallet(model)
-    if not model or not model.Parent then return end
-
-    if model:IsA("BasePart") then
-        if not TrackedInstances[model] then
-            TrackedInstances[model] = true
-            model.Color = CONFIG.PalletColor
-        end
-    end
-
-    for _, item in ipairs(model:GetDescendants()) do
-        if item:IsA("BasePart") and not TrackedInstances[item] then
-            TrackedInstances[item] = true
-            item.Color = CONFIG.PalletColor
-        end
-    end
-end
-
+-- Паллетки окрашиваются по мере обработки их BasePart.
+-- Текстуры и SurfaceAppearance не затрагиваются.
 local function findPalletAncestor(instance)
     local current = instance
     while current and current ~= workspace do
@@ -173,7 +187,6 @@ local function findPalletAncestor(instance)
     return nil
 end
 
--- Визуальная очистка карты, вызывается только один раз на объект.
 local function isBlueMapPart(part)
     local c = part.Color
     return c.B > 0.4 and c.B > c.R * 1.2 and c.B > c.G * 1.1
@@ -196,181 +209,209 @@ local OLD_GRID_NAMES = {
     Y_Neg100_Line_Z = true,
 }
 
+-- Beam: меняем только внешний вид Beam, текстуры деталей не трогаем.
+local function styleBeam(beam)
+    if not beam or not beam:IsA("Beam") or BeamsStyled[beam] then return end
+    BeamsStyled[beam] = true
+
+    rememberAndSet(beam, "Texture", CONFIG.BeamTexture)
+    rememberAndSet(beam, "Color", ColorSequence.new(CONFIG.BeamColor))
+    rememberAndSet(beam, "TextureMode", Enum.TextureMode.Wrap)
+    rememberAndSet(beam, "TextureLength", 3.5)
+    rememberAndSet(beam, "TextureSpeed", CONFIG.BeamSpeed)
+    rememberAndSet(beam, "LightEmission", 1)
+    rememberAndSet(beam, "LightInfluence", 0)
+    rememberAndSet(beam, "Width0", CONFIG.BeamWidth)
+    rememberAndSet(beam, "Width1", CONFIG.BeamWidth)
+end
+
 local function processInstance(instance)
-    if Destroyed or not instance or not instance.Parent then return end
+    if Destroyed or not instance then return end
 
     if OLD_GRID_NAMES[instance.Name] and CONFIG.RemoveOldPancakeParts then
-        pcall(function() instance:Destroy() end)
+        pcall(function()
+            instance:Destroy()
+        end)
         return
     end
 
-    if instance.Name == CONFIG.PalletName then
-        task.defer(paintPallet, instance)
-    else
-        local pallet = findPalletAncestor(instance)
-        if pallet and instance:IsA("BasePart") and not TrackedInstances[instance] then
-            TrackedInstances[instance] = true
-            instance.Color = CONFIG.PalletColor
+    if instance:IsA("Beam") then
+        styleBeam(instance)
+    end
+
+    if instance:IsA("BasePart") then
+        if findPalletAncestor(instance) then
+            rememberAndSet(instance, "Color", CONFIG.PalletColor)
         end
     end
 
     if instance:IsA("BasePart") then
         if CONFIG.HideBlueMapParts and isBlueMapPart(instance) then
-            instance.LocalTransparencyModifier = 1
-            instance.CanCollide = false
+            rememberAndSet(instance, "LocalTransparencyModifier", 1)
+            rememberAndSet(instance, "CanCollide", false)
         elseif CONFIG.HideWaterNamedParts and isWaterNamed(instance) then
-            instance.LocalTransparencyModifier = 1
-            instance.CanCollide = false
+            rememberAndSet(instance, "LocalTransparencyModifier", 1)
+            rememberAndSet(instance, "CanCollide", false)
         end
     end
 end
 
--- Один проход по Workspace вместо нескольких полных проходов.
-for _, instance in ipairs(workspace:GetDescendants()) do
-    processInstance(instance)
-end
+-- Очередь новых объектов: один обработчик вместо task.defer на каждый объект.
+local pending = {}
+local pendingHead = 1
+local pendingTail = 0
+local pendingSet = setmetatable({}, { __mode = "k" })
+local workerRunning = false
 
--- Новые объекты обрабатываются событием, без Heartbeat-сканирования.
-track(workspace.DescendantAdded:Connect(function(instance)
-    task.defer(processInstance, instance)
-end))
+local function enqueueInstance(instance)
+    if Destroyed or not instance or pendingSet[instance] then return end
+    pendingSet[instance] = true
+    pendingTail += 1
+    pending[pendingTail] = instance
 
--- Beam: оставлен и обновляется только при появлении новых Beam.
-local function styleBeam(beam)
-    if not beam or not beam:IsA("Beam") then return end
+    if workerRunning then return end
+    workerRunning = true
 
-    pcall(function()
-        beam.Texture = CONFIG.BeamTexture
-        beam.Color = ColorSequence.new(CONFIG.BeamColor)
-        beam.TextureMode = Enum.TextureMode.Wrap
-        beam.TextureLength = 3.5
-        beam.TextureSpeed = CONFIG.BeamSpeed
-        beam.LightEmission = 1
-        beam.LightInfluence = 0
-        beam.Width0 = CONFIG.BeamWidth
-        beam.Width1 = CONFIG.BeamWidth
-    end)
-end
+    task.spawn(function()
+        while not Destroyed and pendingHead <= pendingTail do
+            local count = 0
 
-local function hookBeamContainer(container)
-    if not container or not container.Parent then return end
+            while pendingHead <= pendingTail and count < CONFIG.EventBatch do
+                local current = pending[pendingHead]
+                pending[pendingHead] = nil
+                pendingHead += 1
+                pendingSet[current] = nil
 
-    for _, item in ipairs(container:GetDescendants()) do
-        if item:IsA("Beam") then
-            styleBeam(item)
-        end
-    end
-
-    local queued = {}
-    local scheduled = false
-
-    local function flush()
-        scheduled = false
-        local batch = queued
-        queued = {}
-        for _, item in ipairs(batch) do
-            if item and item.Parent and item:IsA("Beam") then
-                styleBeam(item)
+                if current and current.Parent then
+                    processInstance(current)
+                end
+                count += 1
             end
-        end
-    end
 
-    local connection = container.DescendantAdded:Connect(function(item)
-        if not item:IsA("Beam") then return end
-        table.insert(queued, item)
-
-        if not scheduled then
-            scheduled = true
-            task.defer(flush)
+            task.wait()
         end
+
+        table.clear(pending)
+        pendingHead = 1
+        pendingTail = 0
+        workerRunning = false
     end)
-
-    track(connection)
 end
 
-local function hookCharacter(character)
-    if character then
-        hookBeamContainer(character)
+-- Подключаем событие до первичного обхода, чтобы не пропускать новые объекты.
+track(workspace.DescendantAdded:Connect(enqueueInstance))
+
+-- Постепенный обход дерева: не создаёт гигантский массив GetDescendants().
+local function scanTree(root, beamOnly)
+    local stack = {}
+    local firstChildren = root:GetChildren()
+
+    for i = #firstChildren, 1, -1 do
+        stack[#stack + 1] = firstChildren[i]
+    end
+
+    local processed = 0
+
+    while #stack > 0 and not Destroyed do
+        local instance = stack[#stack]
+        stack[#stack] = nil
+
+        if not beamOnly then
+            processInstance(instance)
+        elseif instance:IsA("Beam") then
+            styleBeam(instance)
+        end
+
+        local children = instance:GetChildren()
+        for i = #children, 1, -1 do
+            stack[#stack + 1] = children[i]
+        end
+
+        processed += 1
+        if processed % CONFIG.ScanBatch == 0 then
+            task.wait()
+        end
     end
 end
+
+-- Основной обход Workspace выполняется партиями.
+task.spawn(function()
+    scanTree(workspace, false)
+
+    if Destroyed then return end
+
+    -- Дополнительные Beam могут находиться в персонаже или PlayerScripts.
+    if LocalPlayer.Character then
+        scanTree(LocalPlayer.Character, true)
+    end
+
+    local playerScripts = LocalPlayer:FindFirstChild("PlayerScripts")
+    if playerScripts then
+        local beamScript = playerScripts:FindFirstChild("CharacterAndBeamMove")
+        if beamScript then
+            scanTree(beamScript, true)
+        end
+    end
+
+    notify("FTAP Visual Low Load загружен")
+end)
+
+-- Новые Beam в персонаже и PlayerScripts.
+local function hookBeamContainer(container)
+    if not container then return end
+
+    track(container.DescendantAdded:Connect(function(item)
+        if item:IsA("Beam") then
+            enqueueInstance(item)
+        end
+    end))
+end
+
+if LocalPlayer.Character then
+    hookBeamContainer(LocalPlayer.Character)
+end
+
+track(LocalPlayer.CharacterAdded:Connect(function(character)
+    hookBeamContainer(character)
+    task.spawn(scanTree, character, true)
+end))
 
 local playerScripts = LocalPlayer:FindFirstChild("PlayerScripts")
 if playerScripts then
     local beamScript = playerScripts:FindFirstChild("CharacterAndBeamMove")
     if beamScript then
         hookBeamContainer(beamScript)
+        task.spawn(scanTree, beamScript, true)
     end
 end
 
-if LocalPlayer.Character then
-    hookCharacter(LocalPlayer.Character)
-end
-
-track(LocalPlayer.CharacterAdded:Connect(hookCharacter))
-
-track(workspace.ChildAdded:Connect(function(child)
-    if child.Name == "GrabParts" or string.find(child.Name, LocalPlayer.Name, 1, true) then
-        hookBeamContainer(child)
-    end
-end))
-
--- Дополнительная сетка отключена по умолчанию: не создаём десятки крупных Parts.
-if CONFIG.CreatePancakeGrid then
-    local folder = Instance.new("Folder")
-    folder.Name = "FTAP_LocalPancakeGrid"
-    folder.Parent = workspace
-
-    local startX, endX = -4130, 4130
-    local startZ, endZ = -4882, 4882
-    local tileSize = 1000
-    local countX = math.ceil((endX - startX) / tileSize)
-    local countZ = math.ceil((endZ - startZ) / tileSize)
-
-    for ix = 0, countX - 1 do
-        for iz = 0, countZ - 1 do
-            local tile = Instance.new("Part")
-            tile.Name = "Tile"
-            tile.Anchored = true
-            tile.CanCollide = false
-            tile.CanTouch = false
-            tile.CanQuery = false
-            tile.Material = Enum.Material.SmoothPlastic
-            tile.Color = Color3.new(1, 0, 0)
-            tile.Transparency = 0.9
-            tile.Size = Vector3.new(tileSize, 0.9, tileSize)
-            tile.Position = Vector3.new(
-                startX + ix * tileSize + tileSize / 2,
-                -100,
-                startZ + iz * tileSize + tileSize / 2
-            )
-            tile.Parent = folder
-        end
-    end
-
-    table.insert(Connections, {
-        Disconnect = function()
-            if folder.Parent then folder:Destroy() end
-        end
-    })
-end
-
+-- Выгрузка и восстановление изменённых локальных свойств.
 local function unload()
     if Destroyed then return end
     Destroyed = true
 
     for _, connection in ipairs(Connections) do
         pcall(function()
-            if connection and connection.Disconnect then
-                connection:Disconnect()
-            end
+            connection:Disconnect()
         end)
     end
     table.clear(Connections)
+
+    for instance, properties in pairs(Originals) do
+        if instance then
+            for property, oldValue in pairs(properties) do
+                pcall(function()
+                    instance[property] = oldValue
+                end)
+            end
+        end
+    end
 
     if NotificationGui and NotificationGui.Parent then
         NotificationGui:Destroy()
     end
 
+    table.clear(pending)
     if ENV[SCRIPT_KEY] then
         ENV[SCRIPT_KEY] = nil
     end
@@ -381,5 +422,4 @@ ENV[SCRIPT_KEY] = {
     Config = CONFIG,
 }
 
-notify("FTAP Visual Optimized загружен")
-print("[FTAP Visual] Optimized edition loaded. Beam enabled.")
+print("[FTAP Visual] Low Load edition started. Beam enabled.")
