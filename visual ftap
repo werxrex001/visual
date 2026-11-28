@@ -235,55 +235,71 @@ Notify({Title = "FTAP Master Pack", Description = "все", Duration = 4})
 
 local BLUE_COLOR = Color3.fromRGB(0, 114, 255)
 local PALLET_NAME = "PalletLightBrown"
-local FOLDER_NAME = "bloxymoriSpawnedInToys",
-					"blymriSpawnedInToys"
+
+local FOLDER_NAMES = {
+    "bloxymoriSpawnedInToys",
+    "blymriSpawnedInToys"
+}
+
+local processedFolders = {}
 
 local function paintModel(model)
+    if not model then return end
 
     for _, part in ipairs(model:GetDescendants()) do
         if part:IsA("BasePart") then
             part.Color = BLUE_COLOR
-            
-            if part:FindFirstChildOfClass("SurfaceAppearance") then
-                part:FindFirstChildOfClass("SurfaceAppearance"):Destroy()
+
+            local appearance = part:FindFirstChildOfClass("SurfaceAppearance")
+            if appearance then
+                appearance:Destroy()
             end
         end
     end
 end
 
 local function setupFolder(folder)
-    print("круто" .. folder:GetFullName())
-    
+    if processedFolders[folder] then return end
+    processedFolders[folder] = true
+
+    print("[FTAP] Найдена папка: " .. folder:GetFullName())
 
     for _, child in ipairs(folder:GetChildren()) do
         if child.Name == PALLET_NAME then
             paintModel(child)
         end
     end
-    
 
-    folder.ChildAdded:Connect(function(child)
+    local connection = folder.ChildAdded:Connect(function(child)
         if child.Name == PALLET_NAME then
-            task.wait(0.1) 
+            task.wait(0.1)
             paintModel(child)
-            print("паллетка")
+            print("[FTAP] Паллетка обработана")
         end
     end)
+
+    table.insert(getgenv().FTAP_MasterPack, connection)
 end
 
-
-local targetFolder = workspace:FindFirstChild(FOLDER_NAME)
-
-if targetFolder then
-    setupFolder(targetFolder)
-else
-
-    workspace.ChildAdded:Connect(function(child)
-        if child.Name == FOLDER_NAME then
-            setupFolder(child)
+local function checkFolder(obj)
+    for _, folderName in ipairs(FOLDER_NAMES) do
+        if obj.Name == folderName then
+            setupFolder(obj)
         end
-    end)
+    end
 end
+
+-- Уже существующие папки
+for _, obj in ipairs(workspace:GetDescendants()) do
+    checkFolder(obj)
+end
+
+-- Новые папки
+local folderConnection = workspace.DescendantAdded:Connect(function(obj)
+    checkFolder(obj)
+end)
+
+table.insert(getgenv().FTAP_MasterPack, folderConnection)
 
 local LIGHTNING_TEXTURE = "rbxassetid://446111271"
 local LIGHTNING_COLOR = ColorSequence.new({
