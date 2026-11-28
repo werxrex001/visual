@@ -46,6 +46,7 @@ local CONFIG = {
 local Connections = {}
 local Destroyed = false
 local Originals = setmetatable({}, { __mode = "k" })
+local PalletRoots = setmetatable({}, { __mode = "k" })
 local BeamsStyled = setmetatable({}, { __mode = "k" })
 
 local NotificationGui
@@ -225,6 +226,35 @@ local function styleBeam(beam)
     rememberAndSet(beam, "Width1", CONFIG.BeamWidth)
 end
 
+-- Восстановленная обработка паллет: красит всю модель локально,
+-- включая сам корневой BasePart. Decal, Texture и SurfaceAppearance остаются.
+local function paintPallet(root)
+    if not root or not root.Parent or PalletRoots[root] then return end
+    PalletRoots[root] = true
+
+    local stack = { root }
+    local processed = 0
+
+    while #stack > 0 and not Destroyed do
+        local item = stack[#stack]
+        stack[#stack] = nil
+
+        if item:IsA("BasePart") then
+            rememberAndSet(item, "Color", CONFIG.PalletColor)
+        end
+
+        local children = item:GetChildren()
+        for i = 1, #children do
+            stack[#stack + 1] = children[i]
+        end
+
+        processed += 1
+        if processed % CONFIG.ScanBatch == 0 then
+            task.wait()
+        end
+    end
+end
+
 local function processInstance(instance)
     if Destroyed or not instance then return end
 
@@ -239,10 +269,10 @@ local function processInstance(instance)
         styleBeam(instance)
     end
 
-    if instance:IsA("BasePart") then
-        if findPalletAncestor(instance) then
-            rememberAndSet(instance, "Color", CONFIG.PalletColor)
-        end
+    if instance.Name == CONFIG.PalletName then
+        task.spawn(paintPallet, instance)
+    elseif instance:IsA("BasePart") and findPalletAncestor(instance) then
+        rememberAndSet(instance, "Color", CONFIG.PalletColor)
     end
 
     if instance:IsA("BasePart") then
