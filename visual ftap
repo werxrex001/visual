@@ -1,455 +1,529 @@
--- FTAP VISUAL - LOW LOAD EDITION
--- Локальные визуальные изменения.
--- Beam и его текстура сохранены.
--- FOV, локальная окраска паллеток, визуальная очистка карты.
--- Сканирование выполняется постепенно, без полного GetDescendants().
--- Повторный запуск отключает прошлую версию.
-
-local ENV = (getgenv and getgenv()) or _G
-local SCRIPT_KEY = "FTAP_Visual_LowLoad"
-
-if ENV[SCRIPT_KEY] and type(ENV[SCRIPT_KEY].Unload) == "function" then
-    pcall(ENV[SCRIPT_KEY].Unload)
+if getgenv().FTAP_MasterPack then
+    for _, conn in ipairs(getgenv().FTAP_MasterPack) do
+        if conn.Connected then conn:Disconnect() end
+    end
 end
+getgenv().FTAP_MasterPack = {}
+
+if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local VirtualUser = game:GetService("VirtualUser")
-local TweenService = game:GetService("TweenService")
-
 local LocalPlayer = Players.LocalPlayer
+local VirtualUser = game:GetService("VirtualUser")
+local UIS = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local TextService = game:GetService("TextService")
 
-local CONFIG = {
-    FOV = 120,
-
-    PalletName = "PalletLightBrown",
-    PalletColor = Color3.fromRGB(0, 114, 255),
-
-    BeamTexture = "rbxassetid://446111271",
-    BeamColor = Color3.fromRGB(0, 114, 255),
-    BeamWidth = 0.55,
-    BeamSpeed = 3.5,
-
-    HideBlueMapParts = true,
-    HideWaterNamedParts = true,
-    RemoveOldPancakeParts = true,
-
-    AntiIdle = true,
-
-    -- Сколько объектов обрабатывать за один кадр сканирования.
-    ScanBatch = 180,
-    -- Сколько новых объектов обрабатывать за один проход очереди.
-    EventBatch = 100,
-}
-
-local Connections = {}
-local Destroyed = false
-local Originals = setmetatable({}, { __mode = "k" })
-local PalletRoots = setmetatable({}, { __mode = "k" })
-local BeamsStyled = setmetatable({}, { __mode = "k" })
-
-local NotificationGui
-local NotificationLabel
-local NotificationToken = 0
-
-local function track(connection)
-    table.insert(Connections, connection)
-    return connection
-end
-
-local function rememberAndSet(instance, property, value)
-    if not instance then return end
-
-    local properties = Originals[instance]
-    if not properties then
-        properties = {}
-        Originals[instance] = properties
-    end
-
-    if properties[property] == nil then
-        local ok, oldValue = pcall(function()
-            return instance[property]
-        end)
-        if ok then
-            properties[property] = oldValue
-        end
-    end
-
-    pcall(function()
-        instance[property] = value
-    end)
-end
-
-local function notify(message)
-    if Destroyed then return end
-
-    if not NotificationGui or not NotificationGui.Parent then
-        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if not playerGui then return end
-
-        NotificationGui = Instance.new("ScreenGui")
-        NotificationGui.Name = "FTAP_Visual_LowLoad_Notification"
-        NotificationGui.ResetOnSpawn = false
-        NotificationGui.IgnoreGuiInset = true
-        NotificationGui.Parent = playerGui
-
-        local frame = Instance.new("Frame")
-        frame.Name = "Container"
-        frame.AnchorPoint = Vector2.new(1, 0)
-        frame.Position = UDim2.new(1, -22, 0, 22)
-        frame.Size = UDim2.fromOffset(280, 46)
-        frame.BackgroundColor3 = Color3.fromRGB(20, 24, 34)
-        frame.BackgroundTransparency = 0.12
-        frame.BorderSizePixel = 0
-        frame.Parent = NotificationGui
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(0, 9)
-        corner.Parent = frame
-
-        local stroke = Instance.new("UIStroke")
-        stroke.Color = Color3.fromRGB(0, 114, 255)
-        stroke.Transparency = 0.2
-        stroke.Thickness = 1
-        stroke.Parent = frame
-
-        NotificationLabel = Instance.new("TextLabel")
-        NotificationLabel.BackgroundTransparency = 1
-        NotificationLabel.Position = UDim2.fromOffset(12, 0)
-        NotificationLabel.Size = UDim2.new(1, -24, 1, 0)
-        NotificationLabel.Font = Enum.Font.GothamMedium
-        NotificationLabel.TextSize = 14
-        NotificationLabel.TextColor3 = Color3.new(1, 1, 1)
-        NotificationLabel.TextXAlignment = Enum.TextXAlignment.Left
-        NotificationLabel.Parent = frame
-    end
-
-    NotificationToken += 1
-    local token = NotificationToken
-    NotificationLabel.Text = tostring(message)
-
-    local frame = NotificationLabel.Parent
-    frame.Visible = true
-    frame.BackgroundTransparency = 0.12
-    NotificationLabel.TextTransparency = 0
-
-    task.delay(2.5, function()
-        if Destroyed or token ~= NotificationToken then return end
-        if not frame or not frame.Parent then return end
-
-        local info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-        TweenService:Create(frame, info, { BackgroundTransparency = 1 }):Play()
-        TweenService:Create(NotificationLabel, info, { TextTransparency = 1 }):Play()
-
-        task.delay(0.25, function()
-            if not Destroyed and token == NotificationToken and frame.Parent then
-                frame.Visible = false
-            end
-        end)
-    end)
-end
-
--- FOV
-local function applyFOV()
-    local camera = workspace.CurrentCamera
-    if camera then
-        pcall(function()
-            camera.FieldOfView = CONFIG.FOV
-        end)
+local FOV_VALUE = 120
+local function setFOV()
+    if workspace.CurrentCamera then
+        workspace.CurrentCamera.FieldOfView = FOV_VALUE
     end
 end
-
-applyFOV()
-track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-    task.defer(applyFOV)
+setFOV()
+table.insert(getgenv().FTAP_MasterPack, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    task.wait()
+    setFOV()
 end))
 
--- Anti-idle
-if CONFIG.AntiIdle then
-    track(LocalPlayer.Idled:Connect(function()
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton2(Vector2.new())
-        end)
-    end))
-end
+local AkaliNotif = (function()
+    local parentGui = RunService:IsStudio() and LocalPlayer.PlayerGui or game:GetService("CoreGui")
+    local existingGui = parentGui:FindFirstChild("AkaliNotif")
+    if existingGui then existingGui:Destroy() end
 
--- Паллетки окрашиваются по мере обработки их BasePart.
--- Текстуры и SurfaceAppearance не затрагиваются.
-local function findPalletAncestor(instance)
-    local current = instance
-    while current and current ~= workspace do
-        if current.Name == CONFIG.PalletName then
-            return current
-        end
-        current = current.Parent
-    end
-    return nil
-end
+    local NotifGui = Instance.new("ScreenGui")
+    NotifGui.Name = "AkaliNotif"
+    NotifGui.ResetOnSpawn = false
+    NotifGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    NotifGui.Parent = parentGui
 
-local function isBlueMapPart(part)
-    local c = part.Color
-    return c.B > 0.4 and c.B > c.R * 1.2 and c.B > c.G * 1.1
-end
+    local PositionsConfig = {
+        TopLeft     = {Anchor = Vector2.new(0, 0),   Pos = UDim2.new(0, 20, 0, 20),   Reverse = false, SlideX = -1},
+        TopRight    = {Anchor = Vector2.new(1, 0),   Pos = UDim2.new(1, -20, 0, 20),  Reverse = false, SlideX = 1},
+        DownLeft    = {Anchor = Vector2.new(0, 1),   Pos = UDim2.new(0, 20, 1, -20),  Reverse = true,  SlideX = -1},
+        DownRight   = {Anchor = Vector2.new(1, 1),   Pos = UDim2.new(1, -20, 1, -20), Reverse = true,  SlideX = 1},
+        CenterLeft  = {Anchor = Vector2.new(0, 0.5), Pos = UDim2.new(0, 20, 0.5, 0),  Reverse = false, SlideX = -1},
+        CenterRight = {Anchor = Vector2.new(1, 0.5), Pos = UDim2.new(1, -20, 0.5, 0), Reverse = false, SlideX = 1},
+        CenterTop   = {Anchor = Vector2.new(0.5, 0), Pos = UDim2.new(0.5, 0, 0, 20),  Reverse = false, SlideX = 1},
+        CenterDown  = {Anchor = Vector2.new(0.5, 1), Pos = UDim2.new(0.5, 0, 1, -20), Reverse = true,  SlideX = 1},
+    }
 
-local function isWaterNamed(part)
-    local name = string.lower(part.Name)
-    return string.find(name, "water", 1, true)
-        or string.find(name, "sea", 1, true)
-        or string.find(name, "ocean", 1, true)
-        or string.find(name, "more", 1, true)
-end
-
-local OLD_GRID_NAMES = {
-    Y_Neg100_PancakeGrid = true,
-    Y_Neg100_Pancake = true,
-    Y100Line_X = true,
-    Y100Line_Z = true,
-    Y_Neg100_Line_X = true,
-    Y_Neg100_Line_Z = true,
-}
-
--- Beam: меняем только внешний вид Beam, текстуры деталей не трогаем.
-local function styleBeam(beam)
-    if not beam or not beam:IsA("Beam") or BeamsStyled[beam] then return end
-    BeamsStyled[beam] = true
-
-    rememberAndSet(beam, "Texture", CONFIG.BeamTexture)
-    rememberAndSet(beam, "Color", ColorSequence.new(CONFIG.BeamColor))
-    rememberAndSet(beam, "TextureMode", Enum.TextureMode.Wrap)
-    rememberAndSet(beam, "TextureLength", 3.5)
-    rememberAndSet(beam, "TextureSpeed", CONFIG.BeamSpeed)
-    rememberAndSet(beam, "LightEmission", 1)
-    rememberAndSet(beam, "LightInfluence", 0)
-    rememberAndSet(beam, "Width0", CONFIG.BeamWidth)
-    rememberAndSet(beam, "Width1", CONFIG.BeamWidth)
-end
-
--- Восстановленная обработка паллет: красит всю модель локально,
--- включая сам корневой BasePart. Decal, Texture и SurfaceAppearance остаются.
-local function paintPallet(root)
-    if not root or not root.Parent or PalletRoots[root] then return end
-    PalletRoots[root] = true
-
-    local stack = { root }
-    local processed = 0
-
-    while #stack > 0 and not Destroyed do
-        local item = stack[#stack]
-        stack[#stack] = nil
-
-        if item:IsA("BasePart") then
-            rememberAndSet(item, "Color", CONFIG.PalletColor)
-        end
-
-        local children = item:GetChildren()
-        for i = 1, #children do
-            stack[#stack + 1] = children[i]
-        end
-
-        processed += 1
-        if processed % CONFIG.ScanBatch == 0 then
-            task.wait()
-        end
-    end
-end
-
-local function processInstance(instance)
-    if Destroyed or not instance then return end
-
-    if OLD_GRID_NAMES[instance.Name] and CONFIG.RemoveOldPancakeParts then
-        pcall(function()
-            instance:Destroy()
-        end)
-        return
+    local Containers = {}
+    for posName, cfg in pairs(PositionsConfig) do
+        local Container = Instance.new("Frame")
+        Container.Name = "Container_" .. posName
+        Container.BackgroundTransparency = 1
+        Container.AnchorPoint = cfg.Anchor
+        Container.Position = cfg.Pos
+        Container.Size = UDim2.new(0, 300, 1, -80)
+        Container.Parent = NotifGui
+        Containers[posName] = {
+            Frame = Container,
+            InstructionObjects = {},
+            CachedY = 0,
+            LastTick = tick(),
+            Reverse = cfg.Reverse,
+            SlideX = cfg.SlideX,
+            Dirty = false,
+        }
     end
 
-    if instance:IsA("Beam") then
-        styleBeam(instance)
+    local function Image(ID, Button)
+        local NewImage = Instance.new(string.format("Image%s", Button and "Button" or "Label"))
+        NewImage.Image = ID
+        NewImage.BackgroundTransparency = 1
+        return NewImage
     end
 
-    if instance.Name == CONFIG.PalletName then
-        task.spawn(paintPallet, instance)
-    elseif instance:IsA("BasePart") and findPalletAncestor(instance) then
-        rememberAndSet(instance, "Color", CONFIG.PalletColor)
+    local function Round2px()
+        local NewImage = Image("http://roblox.com")
+        NewImage.ScaleType = Enum.ScaleType.Slice
+        NewImage.SliceCenter = Rect.new(2, 2, 298, 298)
+        NewImage.ImageColor3 = Color3.fromRGB(30, 30, 30)
+        return NewImage
     end
 
-    if instance:IsA("BasePart") then
-        if CONFIG.HideBlueMapParts and isBlueMapPart(instance) then
-            rememberAndSet(instance, "LocalTransparencyModifier", 1)
-            rememberAndSet(instance, "CanCollide", false)
-        elseif CONFIG.HideWaterNamedParts and isWaterNamed(instance) then
-            rememberAndSet(instance, "LocalTransparencyModifier", 1)
-            rememberAndSet(instance, "CanCollide", false)
+    local function Shadow2px()
+        local NewImage = Image("http://roblox.com")
+        NewImage.ScaleType = Enum.ScaleType.Slice
+        NewImage.SliceCenter = Rect.new(17, 17, 283, 283)
+        NewImage.Size = UDim2.fromScale(1, 1) + UDim2.fromOffset(30, 30)
+        NewImage.Position = -UDim2.fromOffset(15, 15)
+        NewImage.ImageColor3 = Color3.fromRGB(30, 30, 30)
+        return NewImage
+    end
+
+    local Padding, DescriptionPadding = 10, 10
+    local TweenTime = 0.25
+    local TweenStyle, TweenDirection = Enum.EasingStyle.Sine, Enum.EasingDirection.Out
+    local TitleSettings = {Font = Enum.Font.GothamSemibold, Size = 14}
+    local DescriptionSettings = {Font = Enum.Font.Gotham, Size = 14}
+    local MaxWidth = 300 - Padding - DescriptionPadding
+
+    local function Label(Text, Font, Size)
+        local lbl = Instance.new("TextLabel")
+        lbl.Text = Text
+        lbl.Font = Font
+        lbl.TextSize = Size
+        lbl.BackgroundTransparency = 1
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.RichText = true
+        lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+        return lbl
+    end
+
+    local PropertyTweenOut = {Text = "TextTransparency", Fram = "BackgroundTransparency", Imag = "ImageTransparency"}
+    local function FadeProperty(Object)
+        local Prop = PropertyTweenOut[string.sub(Object.ClassName, 1, 4)]
+        if Prop then
+            TweenService:Create(Object, TweenInfo.new(0.2, TweenStyle, TweenDirection), {[Prop] = 1}):Play()
         end
     end
-end
 
--- Очередь новых объектов: один обработчик вместо task.defer на каждый объект.
-local pending = {}
-local pendingHead = 1
-local pendingTail = 0
-local pendingSet = setmetatable({}, { __mode = "k" })
-local workerRunning = false
+    local function FadeOutAfter(Object, Seconds, InstructionObjects)
+        task.wait(Seconds)
+        FadeProperty(Object)
+        for _, SubObj in next, Object:GetDescendants() do
+            FadeProperty(SubObj)
+        end
+        task.wait(0.2)
+        local idx = table.find(InstructionObjects, Object)
+        if idx then table.remove(InstructionObjects, idx) end
+        for _, o in ipairs(InstructionObjects) do
+            o[2] = 0; o[3] = false
+        end
+        Object:Destroy()
+    end
 
-local function enqueueInstance(instance)
-    if Destroyed or not instance or pendingSet[instance] then return end
-    pendingSet[instance] = true
-    pendingTail += 1
-    pending[pendingTail] = instance
+    local function UpdateContainer(data)
+        if #data.InstructionObjects == 0 then return end
+        local now = tick()
+        local DeltaTime = now - data.LastTick
+        data.LastTick = now
+        local objs = data.InstructionObjects
+        local Reverse = data.Reverse
 
-    if workerRunning then return end
-    workerRunning = true
+        if not data.Dirty and DeltaTime < 0.016 then return end
+        data.Dirty = false
 
-    task.spawn(function()
-        while not Destroyed and pendingHead <= pendingTail do
-            local count = 0
-
-            while pendingHead <= pendingTail and count < CONFIG.EventBatch do
-                local current = pending[pendingHead]
-                pending[pendingHead] = nil
-                pendingHead += 1
-                pendingSet[current] = nil
-
-                if current and current.Parent then
-                    processInstance(current)
+        local offsetY = 0
+        for _, obj in ipairs(objs) do
+            local lbl, Delta, Done = obj[1], obj[2], obj[3]
+            if not Done then
+                if Delta < 1 then
+                    obj[2] = math.min(Delta + DeltaTime / TweenTime, 1)
+                    Delta = obj[2]
+                else
+                    obj[3] = true
                 end
-                count += 1
             end
+            local NewValue = TweenService:GetValue(Delta, TweenStyle, TweenDirection)
+            local TargetPos
+            if not Reverse then
+                TargetPos = UDim2.new(0, 0, 0, offsetY)
+                offsetY = offsetY + lbl.AbsoluteSize.Y + Padding
+            else
 
-            task.wait()
+                TargetPos = UDim2.new(0, 0, 1, -offsetY - lbl.AbsoluteSize.Y)
+                offsetY = offsetY + lbl.AbsoluteSize.Y + Padding
+            end
+            lbl.Position = lbl.Position:Lerp(TargetPos, math.clamp(NewValue, 0, 1))
         end
+    end
 
-        table.clear(pending)
-        pendingHead = 1
-        pendingTail = 0
-        workerRunning = false
+    RunService:BindToRenderStep("UpdateNotifications", 0, function()
+        for _, data in pairs(Containers) do
+            UpdateContainer(data)
+        end
+    end)
+
+    return {
+        Notify = function(Properties)
+            Properties = typeof(Properties) == "table" and Properties or {}
+            local Title = Properties.Title
+            local Description = Properties.Description
+            local Duration = Properties.Duration or 5
+            local Position = Properties.Position or "TopRight"
+            local containerData = Containers[Position] or Containers.TopRight
+
+            if Title or Description then
+                local Y = Title and 26 or 0
+                if Description then
+                    local ts = TextService:GetTextSize(Description, DescriptionSettings.Size, DescriptionSettings.Font, Vector2.new(MaxWidth, 1000))
+                    Y += math.ceil(ts.X / MaxWidth) * ts.Y + 8
+                end
+                local NewLabel = Round2px()
+                NewLabel.Size = UDim2.new(1, 0, 0, Y)
+                local slideX = containerData.SlideX
+                NewLabel.Position = UDim2.new(slideX, slideX == -1 and -20 or 20, containerData.Reverse and 1 or 0, 0)
+
+                if Title then
+                    local NewTitle = Label(Title, TitleSettings.Font, TitleSettings.Size)
+                    NewTitle.Size = UDim2.new(1, -10, 0, 26)
+                    NewTitle.Position = UDim2.fromOffset(10, 0)
+                    NewTitle.Parent = NewLabel
+                end
+                if Description then
+                    local NewDescription = Label(Description, DescriptionSettings.Font, DescriptionSettings.Size)
+                    NewDescription.TextWrapped = true
+                    NewDescription.Size = UDim2.fromScale(1, 1) + UDim2.fromOffset(-DescriptionPadding, Title and -26 or 0)
+                    NewDescription.Position = UDim2.fromOffset(10, Title and 26 or 0)
+                    NewDescription.TextYAlignment = Enum.TextYAlignment[Title and "Top" or "Center"]
+                    NewDescription.Parent = NewLabel
+                end
+                Shadow2px().Parent = NewLabel
+                NewLabel.Parent = containerData.Frame
+                table.insert(containerData.InstructionObjects, {NewLabel, 0, false})
+                containerData.Dirty = true
+                task.spawn(FadeOutAfter, NewLabel, Duration, containerData.InstructionObjects)
+            end
+        end
+    }
+end)()
+
+local Notify = AkaliNotif.Notify
+
+table.insert(getgenv().FTAP_MasterPack, LocalPlayer.Idled:Connect(function()
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+end))
+
+Notify({Title = "FTAP Master Pack", Description = "все", Duration = 4})
+
+local BLUE_COLOR = Color3.fromRGB(0, 114, 255)
+local PALLET_NAME = "PalletLightBrown"
+local FOLDER_NAME = "bloxymoriSpawnedInToys"
+
+local function paintModel(model)
+
+    for _, part in ipairs(model:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.Color = BLUE_COLOR
+            
+            if part:FindFirstChildOfClass("SurfaceAppearance") then
+                part:FindFirstChildOfClass("SurfaceAppearance"):Destroy()
+            end
+        end
+    end
+end
+
+local function setupFolder(folder)
+    print("круто" .. folder:GetFullName())
+    
+
+    for _, child in ipairs(folder:GetChildren()) do
+        if child.Name == PALLET_NAME then
+            paintModel(child)
+        end
+    end
+    
+
+    folder.ChildAdded:Connect(function(child)
+        if child.Name == PALLET_NAME then
+            task.wait(0.1) 
+            paintModel(child)
+            print("паллетка")
+        end
     end)
 end
 
--- Подключаем событие до первичного обхода, чтобы не пропускать новые объекты.
-track(workspace.DescendantAdded:Connect(enqueueInstance))
 
--- Постепенный обход дерева: не создаёт гигантский массив GetDescendants().
-local function scanTree(root, beamOnly)
-    local stack = {}
-    local firstChildren = root:GetChildren()
+local targetFolder = workspace:FindFirstChild(FOLDER_NAME)
 
-    for i = #firstChildren, 1, -1 do
-        stack[#stack + 1] = firstChildren[i]
-    end
+if targetFolder then
+    setupFolder(targetFolder)
+else
 
-    local processed = 0
-
-    while #stack > 0 and not Destroyed do
-        local instance = stack[#stack]
-        stack[#stack] = nil
-
-        if not beamOnly then
-            processInstance(instance)
-        elseif instance:IsA("Beam") then
-            styleBeam(instance)
+    workspace.ChildAdded:Connect(function(child)
+        if child.Name == FOLDER_NAME then
+            setupFolder(child)
         end
+    end)
+end
 
-        local children = instance:GetChildren()
-        for i = #children, 1, -1 do
-            stack[#stack + 1] = children[i]
-        end
-
-        processed += 1
-        if processed % CONFIG.ScanBatch == 0 then
-            task.wait()
-        end
+local LIGHTNING_TEXTURE = "rbxassetid://446111271"
+local LIGHTNING_COLOR = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 114, 255)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 114, 255)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 114, 255))
+})
+local function applyLightningBeam(obj)
+    if obj and obj:IsA("Beam") then
+        obj.Texture = LIGHTNING_TEXTURE
+        obj.Color = LIGHTNING_COLOR
+        obj.TextureMode = Enum.TextureMode.Wrap
+        obj.TextureLength = 3.5
+        obj.TextureSpeed = 3.5
+        obj.LightEmission = 1
+        obj.LightInfluence = 0
+        obj.Width0 = 0.55
+        obj.Width1 = 0.55
     end
 end
 
--- Основной обход Workspace выполняется партиями.
-task.spawn(function()
-    scanTree(workspace, false)
-
-    if Destroyed then return end
-
-    -- Дополнительные Beam могут находиться в персонаже или PlayerScripts.
-    if LocalPlayer.Character then
-        scanTree(LocalPlayer.Character, true)
-    end
-
-    local playerScripts = LocalPlayer:FindFirstChild("PlayerScripts")
-    if playerScripts then
-        local beamScript = playerScripts:FindFirstChild("CharacterAndBeamMove")
-        if beamScript then
-            scanTree(beamScript, true)
-        end
-    end
-
-    notify("FTAP Visual Low Load загружен")
-end)
-
--- Новые Beam в персонаже и PlayerScripts.
 local function hookBeamContainer(container)
     if not container then return end
-
-    track(container.DescendantAdded:Connect(function(item)
-        if item:IsA("Beam") then
-            enqueueInstance(item)
+    for _, desc in ipairs(container:GetDescendants()) do applyLightningBeam(desc) end
+    local queue, scheduled = {}, false
+    local function flush()
+        scheduled = false
+        local batch = queue; queue = {}
+        for _, d in ipairs(batch) do applyLightningBeam(d) end
+    end
+    local conn = container.DescendantAdded:Connect(function(desc)
+        table.insert(queue, desc)
+        if not scheduled then
+            scheduled = true
+            RunService.Heartbeat:Once(flush)
         end
-    end))
+    end)
+    table.insert(getgenv().FTAP_MasterPack, conn)
 end
-
-if LocalPlayer.Character then
-    hookBeamContainer(LocalPlayer.Character)
-end
-
-track(LocalPlayer.CharacterAdded:Connect(function(character)
-    hookBeamContainer(character)
-    task.spawn(scanTree, character, true)
-end))
 
 local playerScripts = LocalPlayer:FindFirstChild("PlayerScripts")
 if playerScripts then
     local beamScript = playerScripts:FindFirstChild("CharacterAndBeamMove")
-    if beamScript then
-        hookBeamContainer(beamScript)
-        task.spawn(scanTree, beamScript, true)
-    end
+    if beamScript then hookBeamContainer(beamScript) end
 end
 
--- Выгрузка и восстановление изменённых локальных свойств.
-local function unload()
-    if Destroyed then return end
-    Destroyed = true
-
-    for _, connection in ipairs(Connections) do
-        pcall(function()
-            connection:Disconnect()
-        end)
+table.insert(getgenv().FTAP_MasterPack, workspace.ChildAdded:Connect(function(child)
+    if child.Name == "GrabParts" or child.Name:find(LocalPlayer.Name) then
+        hookBeamContainer(child)
     end
-    table.clear(Connections)
+end))
 
-    for instance, properties in pairs(Originals) do
-        if instance then
-            for property, oldValue in pairs(properties) do
-                pcall(function()
-                    instance[property] = oldValue
-                end)
+local function hookChar(char)
+    if not char then return end
+    hookBeamContainer(char)
+end
+if LocalPlayer.Character then hookChar(LocalPlayer.Character) end
+table.insert(getgenv().FTAP_MasterPack, LocalPlayer.CharacterAdded:Connect(hookChar))
+
+task.spawn(function()
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+    local MenuGui = PlayerGui:WaitForChild("MenuGui")
+    MenuGui:WaitForChild("TopRight"):WaitForChild("CoinsFrame"):WaitForChild("CoinsDisplay"):WaitForChild("Coins")
+
+    task.spawn(function()
+        local Config1 = { Toggle = Enum.KeyCode.Seven, Unload = Enum.KeyCode.Eight, Working = false }
+        local Cooldown1 = false
+        local ScriptNotify1 = ReplicatedStorage.GamepassEvents.MulticolorLineBoughtNotifier
+        local Activator1 = ReplicatedStorage.MenuToys.LimitedTimeToyEvent
+
+        local function ReloadScript1()
+            local cp = MenuGui.Menu.TabContents.Settings.Contents.LineFrame.ColorPicking
+            cp.Enabled = false
+            cp.Enabled = true
+        end
+
+        local function Toggle1(notify)
+            Config1.Working = not Config1.Working
+            if notify then
+                Notify({Title = "Multi Color Line", Description = Config1.Working and "Activated!" or "Disabled!", Duration = 5})
             end
+            if Config1.Working then
+                local existing = LocalPlayer:FindFirstChild("FartherReach"); if existing then existing:Destroy() end
+                local val = Instance.new("BoolValue"); val.Name = "FartherReach"; val.Value = true; val.Parent = LocalPlayer
+                ScriptNotify1.Parent = ReplicatedFirst
+                Activator1.Parent = ReplicatedStorage.GamepassEvents
+                Activator1.Name = "MulticolorLineBoughtNotifier"
+                ReloadScript1()
+                task.delay(0.1, function() Activator1:FireServer() end)
+                task.wait(0.4)
+                Toggle1(false)
+            else
+                local existing = LocalPlayer:FindFirstChild("FartherReach"); if existing then existing:Destroy() end
+                ScriptNotify1.Parent = ReplicatedStorage.GamepassEvents
+                Activator1.Name = "LimitedTimeToyEvent"
+                Activator1.Parent = ReplicatedStorage.MenuToys
+            end
+        end
+
+        Toggle1(true)
+        local BindHandle1
+        BindHandle1 = UIS.InputBegan:Connect(function(input, gameProcessed)
+            if gameProcessed then return end
+            if input.KeyCode == Config1.Toggle then
+                if Cooldown1 then return end
+                Cooldown1 = true
+                Toggle1(true)
+                task.delay(0.2, function() Cooldown1 = false end)
+            elseif input.KeyCode == Config1.Unload then
+                if Config1.Working then Toggle1(false) end
+                BindHandle1:Disconnect()
+            end
+        end)
+        table.insert(getgenv().FTAP_MasterPack, BindHandle1)
+    end)
+
+    task.wait(1)
+    local Config2 = { Toggle = Enum.KeyCode.Seven, Unload = Enum.KeyCode.Eight, Working = false }
+    local Cooldown2 = false
+    local ScriptNotify2 = ReplicatedStorage.GamepassEvents.FurtherReachBoughtNotifier
+    local Activator2 = ReplicatedStorage.MenuToys.LimitedTimeToyEvent
+    local DiedHandle
+
+    local function ReloadScript2()
+        if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("GrabbingScript") then
+            LocalPlayer.Character.GrabbingScript.Enabled = false
+            LocalPlayer.Character.GrabbingScript.Enabled = true
         end
     end
 
-    if NotificationGui and NotificationGui.Parent then
-        NotificationGui:Destroy()
+    local function Toggle2(notify)
+        Config2.Working = not Config2.Working
+        if notify then
+            Notify({Title = "Further Reach", Description = Config2.Working and "Activated!" or "Disabled!", Duration = 5})
+        end
+        if Config2.Working then
+            local existing = LocalPlayer:FindFirstChild("FartherReach"); if existing then existing:Destroy() end
+            local val = Instance.new("BoolValue"); val.Name = "FartherReach"; val.Value = true; val.Parent = LocalPlayer
+            ScriptNotify2.Parent = ReplicatedFirst
+            Activator2.Parent = ReplicatedStorage.GamepassEvents
+            Activator2.Name = "FurtherReachBoughtNotifier"
+            ReloadScript2()
+            task.delay(0.1, function() Activator2:FireServer() end)
+            if DiedHandle then DiedHandle:Disconnect() end
+            DiedHandle = LocalPlayer.CharacterAdded:Connect(function(Character)
+                Character:WaitForChild("GrabbingScript")
+                Toggle2(false)
+                task.wait(0.1)
+                Toggle2(false)
+            end)
+            table.insert(getgenv().FTAP_MasterPack, DiedHandle)
+        else
+            local existing = LocalPlayer:FindFirstChild("FartherReach"); if existing then existing:Destroy() end
+            ScriptNotify2.Parent = ReplicatedStorage.GamepassEvents
+            Activator2.Name = "LimitedTimeToyEvent"
+            Activator2.Parent = ReplicatedStorage.MenuToys
+            ReloadScript2()
+            if DiedHandle then DiedHandle:Disconnect(); DiedHandle = nil end
+        end
     end
 
-    table.clear(pending)
-    if ENV[SCRIPT_KEY] then
-        ENV[SCRIPT_KEY] = nil
-    end
+    Toggle2(true)
+    local BindHandle2
+    BindHandle2 = UIS.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if input.KeyCode == Config2.Toggle then
+            if Cooldown2 then return end
+            Cooldown2 = true
+            Toggle2(true)
+            task.delay(0.2, function() Cooldown2 = false end)
+        elseif input.KeyCode == Config2.Unload then
+            Notify({Title = "Further Reach", Description = "Unloading...", Duration = 5})
+            if Config2.Working then Toggle2(false) end
+            BindHandle2:Disconnect()
+        end
+    end)
+    table.insert(getgenv().FTAP_MasterPack, BindHandle2)
+end)
+
+for _, obj in ipairs(workspace:GetDescendants()) do
+	if obj.Name == "Y_Neg100_PancakeGrid" or obj.Name == "Y_Neg100_Pancake" or obj.Name == "Y100Line_X" or obj.Name == "Y100Line_Z" or obj.Name == "Y_Neg100_Line_X" or obj.Name == "Y_Neg100_Line_Z" then
+		obj:Destroy()
+	end
 end
 
-ENV[SCRIPT_KEY] = {
-    Unload = unload,
-    Config = CONFIG,
-}
+for _, obj in ipairs(workspace:GetDescendants()) do
+	if obj:IsA("BasePart") then
+		
+		local c = obj.Color
+		local isBlue = c.B > 0.4 and c.B > c.R * 1.2 and c.B > c.G * 1.1
+		
+		if isBlue and obj.Transparency < 1 then
+			obj.Transparency = 1
+			obj.CanCollide = false
+		end
+		
+		local lowerName = string.lower(obj.Name)
+		if string.find(lowerName, "water") or string.find(lowerName, "sea") or string.find(lowerName, "ocean") or string.find(lowerName, "more") then
+			obj.Transparency = 1
+			obj.CanCollide = false
+		end
+	end
+end
 
-print("[FTAP Visual] Low Load edition started. Beam enabled.")
+local pancakeFolder = Instance.new("Folder")
+pancakeFolder.Name = "Y_Neg100_PancakeGrid"
+pancakeFolder.Parent = workspace
+
+local START_X = -4130
+local END_X = 4130
+local START_Z = -4882
+local END_Z = 4882
+local Y_LEVEL = -100
+
+local TILE_SIZE = 1000 
+local THICKNESS = 0.9
+
+local countX = math.ceil((END_X - START_X) / TILE_SIZE)
+local countZ = math.ceil((END_Z - START_Z) / TILE_SIZE)
+
+for ix = 0, countX - 1 do
+	for iz = 0, countZ - 1 do
+		local tile = Instance.new("Part")
+		tile.Name = "Tile"
+		tile.Anchored = true
+		tile.CanCollide = false
+		tile.CanQuery = false
+		tile.Material = Enum.Material.SmoothPlastic
+		tile.Color = Color3.new(1, 0, 0)
+		tile.Transparency = 0.9
+		
+		tile.Size = Vector3.new(TILE_SIZE, THICKNESS, TILE_SIZE)
+		
+		local posX = START_X + (ix * TILE_SIZE) + (TILE_SIZE / 2)
+		local posZ = START_Z + (iz * TILE_SIZE) + (TILE_SIZE / 2)
+		tile.Position = Vector3.new(posX, Y_LEVEL, posZ)
+		
+		tile.Parent = pancakeFolder
+	end
+end
+
+_G.CoordLineCleanup = function()
+	if pancakeFolder then pancakeFolder:Destroy() end
+end
